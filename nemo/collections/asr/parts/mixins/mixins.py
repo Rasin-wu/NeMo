@@ -14,6 +14,7 @@
 
 import json
 import os
+import shutil
 import tarfile
 from abc import ABC, abstractmethod
 from typing import List
@@ -33,7 +34,6 @@ from nemo.collections.asr.parts.utils.tokenizer_utils import (
 )
 from nemo.collections.common import tokenizers
 from nemo.utils import app_state, logging
-from nemo.utils.file_utils import robust_copy
 
 
 class ASRBPEMixin(ABC):
@@ -93,10 +93,10 @@ class ASRBPEMixin(ABC):
                 with open_dict(self.cfg.tokenizer):
                     self.cfg.tokenizer.hf_kwargs = tokenizer_cfg.get('hf_kwargs')
 
-        if self.tokenizer_type not in ['bpe', 'wpe']:
+        if self.tokenizer_type not in ['bpe', 'wpe', 'mix_bpe']:
             raise ValueError(
                 "`tokenizer.type` must be either `bpe` for SentencePiece tokenizer or "
-                "`wpe` for BERT based tokenizer"
+                "`wpe` for BERT or `mix_bpe` based tokenizer"
             )
 
         if self.tokenizer_type == 'bpe':
@@ -144,6 +144,8 @@ class ASRBPEMixin(ABC):
                 piece = self.tokenizer.ids_to_tokens([i])
                 piece = piece[0]
                 vocabulary[piece] = i + 1
+            print("vocabulary: ", vocabulary)
+            print("vocabulary: ", vocabulary)
 
             # wrapper method to get vocabulary conveniently
             def get_vocab():
@@ -153,6 +155,66 @@ class ASRBPEMixin(ABC):
             self.tokenizer.tokenizer.vocab_size = len(vocabulary)
             self.tokenizer.tokenizer.get_vocab = get_vocab
             self.tokenizer.tokenizer.all_special_tokens = self.tokenizer.special_token_to_id
+
+        elif self.tokenizer_type == 'mix_bpe':
+            # This is a Mix_BPE Tokenizer
+            if 'model_path' in self.tokenizer_cfg:
+                model_path = self.tokenizer_cfg.get('model_path')
+            else:
+                model_path = os.path.join(self.tokenizer_dir, 'tokenizer.model')
+            model_path = self.register_artifact('tokenizer.model_path', model_path)
+            self.model_path = model_path
+
+            if 'special_tokens' in self.tokenizer_cfg:
+                special_tokens = self.tokenizer_cfg['special_tokens']
+
+                if special_tokens is not None:
+                    raise ValueError("`special_tokens` are no longer supported for SentencePiece based tokenizers.")
+
+            if 'vocab_path' in self.tokenizer_cfg:
+                vocab_path = self.tokenizer_cfg.get('vocab_path')
+            else:
+                vocab_path = os.path.join(self.tokenizer_dir, 'vocab.txt')
+
+            vocab_path = self.register_artifact('tokenizer.vocab_path', vocab_path)
+            self.vocab_path = vocab_path
+
+            if 'vocab_table_path' in self.tokenizer_cfg:
+                vocab_table_path = self.tokenizer_cfg.get('vocab_table_path') 
+            else:
+                raise FileNotFoundError("Must need mix_bpe vocab_table_path cfg")
+
+            self.tokenizer = tokenizers.MixSentencePieceTokenizer(model_path=model_path, vocab_table_path=vocab_table_path)
+
+            try:
+                if 'spe_tokenizer_vocab' in self.tokenizer_cfg:
+                    spe_vocab_path = self.tokenizer_cfg.get('spe_tokenizer_vocab')
+                else:
+                    spe_vocab_path = os.path.join(self.tokenizer_dir, 'tokenizer.vocab')
+                spe_vocab_path = self.register_artifact('tokenizer.spe_tokenizer_vocab', spe_vocab_path)
+                self.spe_vocab_path = spe_vocab_path
+            except FileNotFoundError:
+                # fallback case for older checkpoints that did not preserve the tokenizer.vocab
+                self.spe_vocab_path = None
+
+            vocabulary = self.tokenizer.vocab_table
+            """
+            vocabulary = {}
+            for i in range(self.tokenizer.vocab_size):
+                piece = self.tokenizer.ids_to_tokens([i])
+                piece = piece[0]
+                vocabulary[piece] = i + 1
+            """
+
+            # wrapper method to get vocabulary conveniently
+            def get_vocab():
+                return vocabulary
+
+            # attach utility values to the tokenizer wrapper
+            self.tokenizer.tokenizer.vocab_size = len(vocabulary)
+            self.tokenizer.tokenizer.get_vocab = get_vocab
+            self.tokenizer.tokenizer.all_special_tokens = self.tokenizer.special_token_to_id
+
 
         else:
             # This is a WPE Tokenizer
@@ -432,7 +494,7 @@ class ASRBPEMixin(ABC):
             # Check if the value is a filepath (new model init) or has `nemo:` in it (restored model)
             if isinstance(v, str) and os.path.exists(v):
                 # local file from first instantiation
-                loc = robust_copy(v, dir)
+                loc = shutil.copy2(v, dir)
                 logging.info(f"Saved {k} at {loc}")
 
             if isinstance(v, str) and v.startswith('nemo:'):

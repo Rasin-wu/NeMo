@@ -170,6 +170,8 @@ class AudioText(_Collection):
                         else:
                             raise ValueError("lang required in manifest when using aggregate tokenizers")
                     else:
+                        import pdb
+                        #pdb.set_trace()
                         text_tokens = parser(text)
                 else:
                     text_tokens = []
